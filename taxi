@@ -1,0 +1,163 @@
+import asyncio
+import logging
+import json
+import os
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import Command
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton
+
+logging.basicConfig(level=logging.INFO)
+
+# --- Sizning token va admin ID ---
+BOT_TOKEN = "8287222132:AAGFjLJdSI6V5mJ4NUX_M4ikXBhOm2kzCMA"
+ADMIN_ID = 8053604898
+
+bot = Bot(BOT_TOKEN)
+dp = Dispatcher()
+
+GROUPS_FILE = "groups.json"
+
+# Guruhlar ro'yxatini fayldan yuklash va saqlash
+def load_groups():
+    if os.path.exists(GROUPS_FILE):
+        with open(GROUPS_FILE, "r") as f:
+            return json.load(f)
+    return []
+
+def save_groups(groups):
+    with open(GROUPS_FILE, "w") as f:
+        json.dump(groups, f)
+
+GROUP_IDS = load_groups()
+last_ads = {gid: None for gid in GROUP_IDS}
+
+# Reklama ma'lumotlari
+ad_text = "🚕 Taxi xizmati! Eng qulay narxlarda xizmat ko‘rsatamiz."
+ad_image_file_id = None
+ad_interval = 1800  # 30 minut sekundda
+
+# ======= Guruh qo'shish =======
+async def add_group(chat_id):
+    if chat_id not in GROUP_IDS:
+        GROUP_IDS.append(chat_id)
+        last_ads[chat_id] = None
+        save_groups(GROUP_IDS)
+        logging.info(f"Guruh qo'shildi: {chat_id}")
+
+# ======= /start buyrug'i =======
+@dp.message(Command("start"))
+async def cmd_start(message: Message):
+    if message.chat.type in ["group", "supergroup"]:
+        member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+        if member.is_chat_admin():
+            await add_group(message.chat.id)
+            await message.answer("Bot guruhda faoliyat yuritishni boshladi!")
+        else:
+            await message.answer("Faqat guruh adminlari buyrug'ini qabul qiladi.")
+    else:
+        await message.answer("Bu buyruq faqat guruhda ishlaydi.")
+
+# ======= ADMIN PANEL =======
+def admin_keyboard():
+    buttons = [
+        [KeyboardButton(text="✏ Reklama matnini o‘zgartirish")],
+        [KeyboardButton(text="🖼 Rasmni o‘zgartirish")],
+        [KeyboardButton(text="⏱ Vaqtni o‘zgartirish")],
+        [KeyboardButton(text="▶ Reklamani hozir yuborish")],
+    ]
+    return ReplyKeyboardMarkup(keyboard=buttons, resize_keyboard=True)
+
+@dp.message(Command("panel"))
+async def show_panel(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await message.answer("⚙️ Admin panelga xush kelibsiz!", reply_markup=admin_keyboard())
+
+# Reklama matnini o‘zgartirish
+@dp.message(lambda m: m.text == "✏ Reklama matnini o‘zgartirish" and m.from_user.id == ADMIN_ID)
+async def ask_new_text(message: Message):
+    await message.answer("Yangi reklama matnini yuboring:")
+
+@dp.message(lambda m: m.reply_to_message is not None and m.from_user.id == ADMIN_ID)
+async def update_ad_text(message: Message):
+    global ad_text
+    ad_text = message.text
+    await message.answer("✔ Reklama matni yangilandi!")
+
+# Rasmni o‘zgartirish
+@dp.message(lambda m: m.text == "🖼 Rasmni o‘zgartirish" and m.from_user.id == ADMIN_ID)
+async def ask_new_image(message: Message):
+    await message.answer("Yangi rasmni yuboring:")
+
+@dp.message(lambda m: m.photo and m.from_user.id == ADMIN_ID)
+async def save_new_image(message: Message):
+    global ad_image_file_id
+    ad_image_file_id = message.photo[-1].file_id
+    await message.answer("✔ Reklama rasmi yangilandi!")
+
+# Vaqtni o‘zgartirish
+@dp.message(lambda m: m.text == "⏱ Vaqtni o‘zgartirish" and m.from_user.id == ADMIN_ID)
+async def ask_interval(message: Message):
+    buttons = [
+        [KeyboardButton(text="10 minut"), KeyboardButton(text="30 minut")],
+        [KeyboardButton(text="1 soat")],
+    ]
+    await message.answer("Yangi vaqt oralig‘ini tanlang:", reply_markup=ReplyKeyboardMarkup(keyboard=buttons, resize_keyboard=True))
+
+@dp.message(lambda m: m.text in ["10 minut", "30 minut", "1 soat"] and m.from_user.id == ADMIN_ID)
+async def set_interval(message: Message):
+    global ad_interval
+    if message.text == "10 minut":
+        ad_interval = 600
+    elif message.text == "30 minut":
+        ad_interval = 1800
+    else:
+        ad_interval = 3600
+    await message.answer(f"✔ Vaqt yangilandi: {message.text}")
+
+# Reklamani hozir yuborish
+@dp.message(lambda m: m.text == "▶ Reklamani hozir yuborish" and m.from_user.id == ADMIN_ID)
+async def send_ad_now(message: Message):
+    await send_ad_to_all()
+    await message.answer("✔ Reklama yuborildi!")
+
+# ======= REKLAMA FUNKSIYASI =======
+async def send_ad_to_all():
+    for group_id in GROUP_IDS:
+        # Eski reklamani o'chirish
+        if last_ads.get(group_id):
+            try:
+                await bot.delete_message(group_id, last_ads[group_id])
+            except:
+                pass
+        try:
+            if ad_image_file_id:
+                msg = await bot.send_photo(
+                    chat_id=group_id,
+                    photo=ad_image_file_id,
+                    caption=ad_text,
+                    parse_mode="Markdown"
+                )
+            else:
+                msg = await bot.send_message(
+                    chat_id=group_id,
+                    text=ad_text,
+                    parse_mode="Markdown"
+                )
+            last_ads[group_id] = msg.message_id
+        except Exception as e:
+            logging.error(f"Xatolik guruh {group_id} ga yuborishda: {e}")
+
+# ======= FONDA ISHLASH =======
+async def ad_scheduler():
+    while True:
+        await send_ad_to_all()
+        await asyncio.sleep(ad_interval)
+
+# ======= BOTNI ISHGA TUSHURISH =======
+async def main():
+    asyncio.create_task(ad_scheduler())
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
